@@ -1,26 +1,66 @@
-
 import { NextResponse } from "next/server";
-import { supabase } from "@/lib/supabase";
+import { createClient } from "@supabase/supabase-js";
 
-// GET: Load all stocks
-export async function GET() {
-  const { data, error } = await supabase
+const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
+const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
+
+async function getAuthenticatedClient(request: Request) {
+  const authHeader = request.headers.get("authorization");
+  const token = authHeader?.startsWith("Bearer ")
+    ? authHeader.slice(7).trim()
+    : null;
+
+  if (!token) {
+    return { error: "Missing authorization token.", status: 401 as const };
+  }
+
+  const supabase = createClient(supabaseUrl, supabaseAnonKey, {
+    global: {
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    },
+  });
+
+  const {
+    data: { user },
+    error,
+  } = await supabase.auth.getUser(token);
+
+  if (error || !user) {
+    return { error: "Unauthorized.", status: 401 as const };
+  }
+
+  return { supabase, user };
+}
+
+// GET: Load logged-in user's stocks
+export async function GET(request: Request) {
+  const auth = await getAuthenticatedClient(request);
+  if ("error" in auth) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status });
+  }
+
+  const { data, error } = await auth.supabase
     .from("stocks")
     .select("*")
+    .eq("user_id", auth.user.id)
     .order("created_at", { ascending: false });
 
   if (error) {
-    return NextResponse.json(
-      { error: error.message },
-      { status: 500 }
-    );
+    return NextResponse.json({ error: error.message }, { status: 500 });
   }
 
   return NextResponse.json(data);
 }
 
-// POST: Add a stock
+// POST: Add a stock for the logged-in user
 export async function POST(request: Request) {
+  const auth = await getAuthenticatedClient(request);
+  if ("error" in auth) {
+    return NextResponse.json({ error: auth.error }, { status: 401 });
+  }
+
   try {
     const body = await request.json();
 
@@ -44,22 +84,22 @@ export async function POST(request: Request) {
       );
     }
 
-    const { data, error } = await supabase
+    const { data, error } = await auth.supabase
       .from("stocks")
-      .insert([{
-        stock_name,
-        buy_price,
-        current_price,
-        quantity,
-      }])
+      .insert([
+        {
+          stock_name,
+          buy_price,
+          current_price,
+          quantity,
+          user_id: auth.user.id,
+        },
+      ])
       .select()
       .single();
 
     if (error) {
-      return NextResponse.json(
-        { error: error.message },
-        { status: 500 }
-      );
+      return NextResponse.json({ error: error.message }, { status: 500 });
     }
 
     return NextResponse.json(data, { status: 201 });
@@ -71,8 +111,13 @@ export async function POST(request: Request) {
   }
 }
 
-// PATCH: Update a stock's current price
+// PATCH: Update a stock's current price for the logged-in user
 export async function PATCH(request: Request) {
+  const auth = await getAuthenticatedClient(request);
+  if ("error" in auth) {
+    return NextResponse.json({ error: auth.error }, { status: 401 });
+  }
+
   try {
     const body = await request.json();
     const id = Number(body.id);
@@ -90,18 +135,16 @@ export async function PATCH(request: Request) {
       );
     }
 
-    const { data, error } = await supabase
+    const { data, error } = await auth.supabase
       .from("stocks")
       .update({ current_price })
       .eq("id", id)
+      .eq("user_id", auth.user.id)
       .select()
       .maybeSingle();
 
     if (error) {
-      return NextResponse.json(
-        { error: error.message },
-        { status: 500 }
-      );
+      return NextResponse.json({ error: error.message }, { status: 500 });
     }
 
     if (!data) {
@@ -120,8 +163,13 @@ export async function PATCH(request: Request) {
   }
 }
 
-// DELETE: Remove a stock
+// DELETE: Remove a stock for the logged-in user
 export async function DELETE(request: Request) {
+  const auth = await getAuthenticatedClient(request);
+  if ("error" in auth) {
+    return NextResponse.json({ error: auth.error }, { status: 401 });
+  }
+
   try {
     const body = await request.json();
     const id = Number(body.id);
@@ -133,18 +181,16 @@ export async function DELETE(request: Request) {
       );
     }
 
-    const { data, error } = await supabase
+    const { data, error } = await auth.supabase
       .from("stocks")
       .delete()
       .eq("id", id)
+      .eq("user_id", auth.user.id)
       .select("id")
       .maybeSingle();
 
     if (error) {
-      return NextResponse.json(
-        { error: error.message },
-        { status: 500 }
-      );
+      return NextResponse.json({ error: error.message }, { status: 500 });
     }
 
     if (!data) {
